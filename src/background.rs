@@ -18,16 +18,34 @@ fn config_dir() -> Result<PathBuf> {
     Ok(dir.join("driftwm"))
 }
 
-fn managed(doc: &DocumentMut, path: &Path) -> Result<Item> {
-    let mut bg = Table::new();
-    bg["type"] = value("shader");
-    bg["path"] = value(path.to_str().context("путь должен быть в UTF-8")?);
-    bg["animate_fps"] = doc
+pub const MAX_FPS: u32 = 1000;
+
+pub fn animate_fps() -> Result<u32> {
+    let doc: DocumentMut = fs::read_to_string(config_dir()?.join("config.toml"))?.parse()?;
+    Ok(doc
         .get("background")
-        .and_then(|old| old.get("animate_fps"))
-        .cloned()
-        .unwrap_or_else(|| value(30));
-    Ok(Item::Table(bg))
+        .and_then(|bg| bg.get("animate_fps"))
+        .and_then(Item::as_integer)
+        .unwrap_or(0)
+        .clamp(0, i64::from(MAX_FPS)) as u32)
+}
+
+fn configure(doc: &mut DocumentMut, path: &Path, installed: bool, fps: Option<u32>) -> Result<()> {
+    if !installed {
+        let mut bg = Table::new();
+        bg["type"] = value("shader");
+        bg["path"] = value(path.to_str().context("путь должен быть в UTF-8")?);
+        bg["animate_fps"] = doc
+            .get("background")
+            .and_then(|old| old.get("animate_fps"))
+            .cloned()
+            .unwrap_or_else(|| value(0));
+        doc["background"] = Item::Table(bg);
+    }
+    if let Some(fps) = fps {
+        doc["background"]["animate_fps"] = value(i64::from(fps));
+    }
+    Ok(())
 }
 
 fn active(doc: &DocumentMut, shader: &Path) -> bool {
@@ -59,7 +77,7 @@ pub fn follow(mut last: String, compile: impl Fn(&[Window]) -> Result<String>) -
     })
 }
 
-pub fn set(shader: Option<&str>) -> Result<()> {
+pub fn set(shader: Option<&str>, fps: Option<u32>) -> Result<()> {
     let dir = config_dir()?;
     let config = dir
         .join("config.toml")
@@ -85,8 +103,8 @@ pub fn set(shader: Option<&str>) -> Result<()> {
                 "уже есть резервная копия {}. Проверь секцию [background]",
                 backup.display()
             );
-            doc["background"] = managed(&doc, &output)?;
         }
+        configure(&mut doc, &output, installed, fps)?;
         if !installed {
             write(&output, |f| Ok(f.write_all(shader.as_bytes())?))?;
         }
@@ -146,16 +164,32 @@ mod tests {
     #[test]
     fn keeps_configured_fps() -> Result<()> {
         for (config, fps) in [
-            ("", 30),
-            ("[background]\ntype = \"shader\"", 30),
+            ("", 0),
+            ("[background]\ntype = \"shader\"", 0),
             ("[background]\nanimate_fps = 60", 60),
             ("background = { animate_fps = 60 }", 60),
         ] {
             let mut doc: DocumentMut = config.parse()?;
-            doc["background"] = managed(&doc, Path::new("/active.glsl"))?;
+            configure(&mut doc, Path::new("/active.glsl"), false, None)?;
             let doc: DocumentMut = doc.to_string().parse()?;
             assert_eq!(doc["background"]["animate_fps"].as_integer(), Some(fps));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn editor_can_change_and_remove_cap_across_scene_switches() -> Result<()> {
+        let path = Path::new("/active.glsl");
+        let mut doc: DocumentMut = "[background]\nanimate_fps = 30".parse()?;
+        configure(&mut doc, path, false, Some(60))?;
+        assert!(active(&doc, path));
+        doc["background"]["cache_budget_mb"] = value(256);
+        configure(&mut doc, path, true, None)?;
+        assert_eq!(doc["background"]["animate_fps"].as_integer(), Some(60));
+        configure(&mut doc, path, true, Some(0))?;
+        assert_eq!(doc["background"]["animate_fps"].as_integer(), Some(0));
+        assert_eq!(doc["background"]["cache_budget_mb"].as_integer(), Some(256));
+        assert!(active(&doc, path));
         Ok(())
     }
 }

@@ -29,6 +29,14 @@ const SCENES: &[Preset] = &[
     preset!("dusk", "171e50", "81578d", "dd6680", "ff9f6b", "fff4aa"),
     preset!("storm", "02051b", "13253c", "284e73", "389cae", "bfe9fb"),
     preset!("eclipse", "020408", "14172a", "693411", "fa8038", "fffbe2"),
+    preset!(
+        "singularity",
+        "020408",
+        "070d19",
+        "14172a",
+        "86acd3",
+        "fff1d2"
+    ),
     preset!("lagoon", "031124", "063757", "076877", "149894", "e0ecc3"),
     preset!("ember", "0d0a11", "5a0d04", "b52105", "ff4707", "fff4a2"),
     preset!("dunes", "30152a", "922727", "e98139", "fcad53", "fff4b1"),
@@ -49,6 +57,8 @@ struct Edit {
     #[serde(default)]
     style: Style,
     view: Option<Camera>,
+    animate_fps: Option<u32>,
+    vertical_parallax: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +103,13 @@ impl Edit {
             .context("Неизвестная сцена")?;
         let mut doc = preset.text.parse::<toml_edit::DocumentMut>()?;
         doc["seed"] = toml_edit::value(i64::from(self.seed));
+        if let Some(vertical) = self.vertical_parallax {
+            ensure!(
+                doc.contains_key("vertical_parallax"),
+                "Сцена без настройки вертикального параллакса"
+            );
+            doc["vertical_parallax"] = toml_edit::value(vertical);
+        }
         if self.style != Style::default() {
             let mut table = toml_edit::Table::new();
             for (key, value) in [
@@ -118,6 +135,11 @@ const JSON: &str = "application/json";
 const TEXT: &str = "text/plain; charset=utf-8";
 
 fn api(path: &str, data: &[u8]) -> Result<Payload> {
+    if path == "/settings" {
+        // The editor also runs on machines without a driftwm config.
+        let fps = background::animate_fps().unwrap_or(0);
+        return Ok((JSON, serde_json::to_vec(&json!({"animate_fps": fps}))?));
+    }
     if path == "/catalog" {
         let mut list = Vec::new();
         for preset in SCENES {
@@ -125,13 +147,19 @@ fn api(path: &str, data: &[u8]) -> Result<Payload> {
             let program = scene.interactive()?;
             list.push(
                 json!({"id": preset.id, "colors":preset.colors, "seed": scene.seed, "animated": program.animated,
-                             "panorama": scene.panorama,
+                             "panorama": scene.panorama, "vertical_parallax":scene.vertical_parallax,
                              "shader": program.driftwm()}),
             );
         }
         return Ok((JSON, serde_json::to_vec(&list)?));
     }
     let edit: Edit = serde_json::from_slice(data)?;
+    if let Some(fps) = edit.animate_fps {
+        ensure!(
+            path == "/apply" && fps <= background::MAX_FPS,
+            "Недопустимый лимит FPS"
+        );
+    }
     let source = edit.source()?;
     let scene = Scene::parse(&source)?;
     match path {
@@ -147,7 +175,7 @@ fn api(path: &str, data: &[u8]) -> Result<Payload> {
         }
         "/apply" => {
             let windows = ipc::snapshot("live").context("Нет соединения с driftwm")?;
-            background::set(Some(&compile(&scene, &windows, false)?))?;
+            background::set(Some(&compile(&scene, &windows, false)?), edit.animate_fps)?;
             Ok((TEXT, "Фон применён".as_bytes().to_vec()))
         }
         _ => bail!("Неизвестная команда"),
@@ -289,6 +317,38 @@ mod tests {
             r##"{"id":"aurora","seed":1,"style":{"palette":["#f00000"]}}"##,
         ] {
             assert!(api("/glsl", request.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn editor_exports_vertical_parallax_choice() -> Result<()> {
+        for vertical in [true, false] {
+            let data = serde_json::to_vec(
+                &json!({"id":"singularity","seed":315,"vertical_parallax":vertical}),
+            )?;
+            let scene = Scene::parse(std::str::from_utf8(&api("/toml", &data)?.1)?)?;
+            assert_eq!(scene.vertical_parallax, Some(vertical));
+            assert_eq!(
+                api("/glsl", &data)?.1,
+                compile(&scene, &[], false)?.as_bytes()
+            );
+        }
+        assert!(
+            api(
+                "/toml",
+                br#"{"id":"eclipse","seed":922,"vertical_parallax":false}"#
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn editor_rejects_invalid_fps_before_contacting_driftwm() {
+        for fps in ["-1", "12.5", "1001", "\"60\""] {
+            let request = format!(r#"{{"id":"storm","seed":654,"animate_fps":{fps}}}"#);
+            let err = api("/apply", request.as_bytes()).unwrap_err();
+            assert!(err.to_string().contains("FPS") || err.is::<serde_json::Error>());
         }
     }
 

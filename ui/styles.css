@@ -24,7 +24,7 @@
 body, h1, h2, h3, p, dl, dd { margin: 0 }
 body { display: flex; flex-direction: column; height: 100dvh; min-width: 290px }
 button, input { font: inherit; color: inherit; border: 0; background: none; margin: 0; min-width: 0 }
-button, label[for="animate"], input:is([type="range"], [type="checkbox"]) { cursor: pointer; touch-action: manipulation }
+button, label[for="animate"], label[for="verticalParallax"], input:is([type="range"], [type="checkbox"]) { cursor: pointer; touch-action: manipulation }
 button {
   display: inline-flex; align-items: center; justify-content: center;
   gap: 9px; border-radius: 9px; min-height: 42px; padding: 0 16px;
@@ -39,7 +39,7 @@ button:disabled { opacity: .48; cursor: default }
 button.accent { background: var(--accent); color: var(--ink); font-weight: 650 }
 button.accent:hover:not(:disabled) { background: #adf8e3; color: var(--ink) }
 .secondary { background: var(--raised); border: 1px solid var(--edge); color: var(--text) }
-button:focus-visible, a:focus-visible, input:focus-visible, canvas:focus-visible {
+button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, canvas:focus-visible {
   outline: 2px solid #fff; outline-offset: 3px;
 }
 [hidden] { display: none !important }
@@ -114,7 +114,7 @@ body.expanded { overflow: hidden }
 }
 .library .scene { scroll-snap-align: center }
 #galleryDialog { width: min(1120px,94vw); max-height: 90dvh; padding: 28px }
-#galleryDialog #scenes { grid-template-columns: repeat(5,minmax(0,1fr)) }
+#galleryDialog #scenes { grid-template-columns: repeat(4,minmax(0,1fr)) }
 #galleryDialog .scene { height: auto; width: auto; aspect-ratio: 1.65; min-width: 0 }
 .scene {
   position: relative; height: clamp(87px,14vh,165px); padding: 13px;
@@ -161,12 +161,20 @@ input[type=range] { appearance: none; width: 100%; display: block; height: 26px;
 input[type=range]::-webkit-slider-thumb { appearance: none; width: 14px; height: 14px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #12181c; transition: box-shadow var(--quick) }
 input[type=range]::-moz-range-thumb { width: 14px; height: 14px; border: 2px solid #12181c; background: var(--accent); border-radius: 50% }
 input[type=range]:hover::-webkit-slider-thumb { box-shadow: 0 0 0 5px #86edd033 }
-#animate { appearance: none; width: 39px; height: 22px; border-radius: 20px; background: #525960; padding: 3px; transition: background var(--quick) }
-#animate::before { content:""; display:block; width:16px; height:16px; border-radius:50%; background:white; transition: transform var(--quick) }
-#animate:checked { background:var(--accent) }
-#animate:checked::before { transform: translateX(17px); background: var(--ink) }
+input[role="switch"] { appearance: none; width: 39px; height: 22px; border-radius: 20px; background: #525960; padding: 3px; transition: background var(--quick) }
+input[role="switch"]::before { content:""; display:block; width:16px; height:16px; border-radius:50%; background:white; transition: transform var(--quick) }
+input[role="switch"]:checked { background:var(--accent) }
+input[role="switch"]:checked::before { transform: translateX(17px); background: var(--ink) }
 #speedControl:has(:disabled) { opacity: .5 }
 #speedControl :disabled { cursor: default }
+#verticalControl { margin-top: 17px }
+.fps-control { margin-top: 8px }
+#fps {
+  font: inherit; font-size: .84rem; padding: 6px 9px; border-radius: 8px;
+  background: var(--raised); border: 1px solid var(--edge); color: var(--text); cursor: pointer;
+}
+#fps:disabled { opacity: .5; cursor: default }
+#fpsHint { display: block; margin-top: 6px; color: var(--dim); font-size: .78rem }
 footer { margin-top: auto; color: var(--dim); gap: 12px; font-size: .8rem; line-height: 1.55 }
 footer i, footer svg { width: 21px; height: 21px }
 dialog { width: min(410px,94vw); color: var(--text); background: var(--panel); border-radius: 16px; border: 1px solid var(--edge); padding: 24px; box-shadow: 0 20px 70px #0008 }
@@ -187,19 +195,24 @@ dd { font: .84rem var(--mono); color: var(--accent); text-align: right }
   border: 1px solid var(--edge); font-size: .91rem;
 }
 #notice.error { border-color: #db796a }
-@media (max-height: 940px) {
+@media (max-height: 1020px) {
   footer { display: none }
 }
-@media (max-height: 845px) {
+@media (max-height: 940px) {
   :root { --gap: 17px; --pad: 20px }
   #adjustments,#speedControl { gap: 5px }
   #palettes { margin-top: 12px }
 }
-@media (max-height: 750px) {
+@media (max-height: 825px) {
   :root { --gap: 13px; --pad: 18px }
   .section { padding-top: 12px }
   .heading { margin-bottom: -2px }
   #adjustments,#speedControl { gap: 3px; margin-top: 6px }
+}
+@media (max-height: 765px) and (min-width: 861px) {
+  aside { --gap: 9px; padding-block: 6px 8px }
+  .section { padding-top: 8px }
+  #palettes { margin-top: 6px }
 }
 @media (max-width: 1040px) {
   :root { --pad: 18px }
@@ -249,10 +262,10 @@ dd { font: .84rem var(--mono); color: var(--accent); text-align: right }
   .bottom { justify-content: end }
 }
 @media (pointer: coarse) {
-  button, #reset, .zoom button, #navigation button,input[type=range] { min-height: 44px }
+  button, #reset, .zoom button, #navigation button,input[type=range], #fps { min-height: 44px }
   button.icon, .zoom button, #navigation button { width: 44px }
-  #animate { border-block: 11px solid transparent; height: 44px; background-clip: padding-box; border-radius: 30px }
-  #animate:checked { background-clip: padding-box }
+  input[role="switch"] { border-block: 11px solid transparent; height: 44px; background-clip: padding-box; border-radius: 30px }
+  input[role="switch"]:checked { background-clip: padding-box }
 }
 @media (prefers-reduced-motion: reduce) {
   * , *::before, *::after { transition: none !important }

@@ -181,3 +181,33 @@ fn halo_inverts_ipc_y_and_tile_ignores_window_geometry() {
     assert!(!tile.contains("dg_frame(p,"));
     assert!(!tile.contains("_velocity"));
 }
+
+#[test]
+fn singularity_validates_lenses_and_keeps_space_code_local() {
+    let source = include_str!("../scenes/singularity.toml");
+    let live = shader(source);
+    assert!(live.contains("uniform float u_time;"));
+    assert_eq!(live.matches(" = dg_lens(").count(), 1);
+    assert!(!live.contains("dg_object("));
+    let repeating = source.replace("object_grid = {", "object_grid = { spacing = [2600,2000],");
+    assert!(shader(&repeating).contains("dg_object("));
+    assert!(!shader(AURORA).contains("dg_disk"));
+    assert_eq!(live, shader(source));
+    assert_ne!(live, shader(&source.replace("seed = 922", "seed = 923")));
+    for (from, to) in [
+        ("radius = 168.3", "radius = 0"),
+        ("strength = 0.96", "strength = 1.1"),
+        ("tilt = -12", "tilt = nan"),
+        ("object_grid = {", "object_grid = { spacing = [2600,800],"),
+        ("parallax = 0.2,", "parallax = -1,"),
+        ("speed = 1", "speed = -5"),
+        ("twinkle = 0.28", "twinkle = -1"),
+        ("component = \"disk\"", "component = \"rings\""),
+        ("lens = \"lens\"", "lens = \"missing\""),
+        ("lens = \"lens\"", "lens = \"shadow\""),
+    ] {
+        let invalid = source.replace(from, to);
+        assert_ne!(invalid, source);
+        assert!(Scene::parse(&invalid).is_err(), "{to}");
+    }
+}

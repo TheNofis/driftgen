@@ -1,0 +1,178 @@
+# Singularity. Туманности Eclipse в холодном свете, свободный полёт по обеим осям.
+version = 1
+seed = 922
+background = "#09101a"
+panorama = true
+vertical_parallax = true
+cyclic = true
+object_grid = { parallax = 0.2, velocity = [0.85,-0.36] }
+
+[fields.lens]
+kind = "lensing"
+center = [165,-40]
+radius = 168.3
+strength = 0.96
+
+[fields.gas]
+kind = "noise"
+scale = 344
+octaves = 6
+velocity = [0.8,-0.4]
+parallax = 0.26
+lens = "lens"
+
+[fields.nebula]
+kind = "noise"
+scale = 460
+octaves = 6
+velocity = [1.6,0.4]
+parallax = 0.39
+warp = {x = "gas",y = "gas",amount = 910}
+lens = "lens"
+
+# Звёзды и пыль покачиваются по двум осям. Ближние слои проходят больший путь.
+[fields.constellations]
+kind = "dots"
+scale = 17
+radius = 1.5
+density = 0.56
+velocity = [0.21,0.12]
+parallax = 0.49
+lens = "lens"
+
+[fields.stars]
+kind = "dots"
+scale = 50
+radius = 3.5
+density = 0.55
+velocity = [0.48,0.23]
+parallax = 0.86
+lens = "lens"
+
+[fields.band]
+kind = "ramp"
+source = "nebula"
+low = 0.57
+high = 0.83
+
+[fields.grains]
+kind = "dots"
+scale = 5.9
+radius = 1.32
+density = 0.74
+velocity = [0.74,0.34]
+parallax = 0.42
+lens = "lens"
+
+[fields.powder]
+kind = "dots"
+scale = 3.8
+radius = 0.9
+density = 0.88
+velocity = [0.52,0.46]
+parallax = 0.38
+lens = "lens"
+
+[fields.sparks]
+kind = "dots"
+scale = 144
+radius = 13
+density = 0.38
+velocity = [0.75,0.39]
+parallax = 0.95
+twinkle = 0.28
+lens = "lens"
+
+[fields.glow]
+kind = "radial"
+center = [165,-40]
+radius = 833
+
+[fields.shadow]
+kind = "black_hole"
+component = "shadow"
+center = [165,-40]
+radius = 168.3
+
+[fields.core]
+kind = "radial"
+center = [165,-40]
+radius = 168.3
+
+[fields.photon]
+kind = "black_hole"
+component = "photon_ring"
+center = [165,-40]
+radius = 168.3
+
+[fields.disk]
+kind = "black_hole"
+component = "disk"
+center = [165,-40]
+radius = 168.3
+tilt = -12
+speed = 1
+
+[[layers]]
+field = "nebula"
+stops = [
+    [0, "#020408"], [0.4, "#070d19"], [0.58, "#14172a"],
+    [0.69, "#30425a"], [0.86, "#849cb6"], [1, "#e5d4bd"]
+]
+
+[[layers]]
+field = "gas"
+blend = "multiply"
+opacity = 0.64
+stops = [[0, "#0a0a13"], [0.78, "#fff1db"]]
+
+[[layers]]
+field = "grains"
+mask = "band"
+blend = "add"
+opacity = 0.65
+stops = [[0,"#000000"],[0.85,"#e3dcd4"]]
+
+[[layers]]
+field = "powder"
+mask = "band"
+blend = "add"
+opacity = 0.45
+stops = [[0,"#000000"],[0.6,"#ffdfb6"]]
+
+[[layers]]
+field = "constellations"
+blend = "add"
+opacity = 0.7
+stops = [[0, "#000000"], [0.72, "#b4dfff"]]
+
+[[layers]]
+field = "stars"
+blend = "add"
+stops = [[0, "#000000"], [0.65, "#ffe1ba"]]
+
+[[layers]]
+field = "sparks"
+blend = "add"
+stops = [[0,"#000000"],[0.16,"#1b2434"],[0.38,"#747f99"],[0.65,"#ffffff"]]
+
+[[layers]]
+field = "glow"
+mask = "gas"
+blend = "screen"
+stops = [[0,"#000000"],[0.32,"#010205"],[0.58,"#101a2b"],[0.8,"#485a75"],[1,"#a4bddf"]]
+
+[[layers]]
+field = "core"
+mask = "shadow"
+stops = [[0,"#101122"],[0.21,"#03050e"],[0.98,"#020208"]]
+
+[[layers]]
+field = "photon"
+blend = "screen"
+stops = [[0,"#000000"],[0.17,"#202d45"],[0.49,"#8cb9ed"],[0.93,"#fff6e6"]]
+
+[[layers]]
+field = "disk"
+blend = "screen"
+stops = [[0,"#000000"],[0.09,"#182338"],[0.26,"#425c83"],[0.46,"#86acd3"],[0.73,"#dedce1"],[1,"#fff1d2"]]

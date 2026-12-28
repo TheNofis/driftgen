@@ -68,6 +68,10 @@
         </div>
         <small id="invalidSeed" role="alert" hidden>Введи целое число от 0 до 4 294 967 295</small>
         <div id="sizeControl"></div>
+        <div class="row control" id="verticalControl" hidden>
+          <label for="verticalParallax">Вертикальный параллакс</label>
+          <input type="checkbox" id="verticalParallax" role="switch">
+        </div>
       </section>
       <section class="palettes">
         <div class="row"><h3>Палитра</h3><span id="paletteName"></span></div>
@@ -83,6 +87,13 @@
           <input type="checkbox" id="animate" role="switch" checked>
         </div>
         <div id="speedControl"></div>
+        <div class="row control fps-control">
+          <label for="fps">Лимит FPS</label>
+          <select id="fps" aria-describedby="fpsHint">
+            <option value="0">Без лимита</option>
+          </select>
+        </div>
+        <small id="fpsHint">Для всех сцен при неподвижной камере.</small>
       </section>
       <footer>
         <i data-icon="mouse"></i>

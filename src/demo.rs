@@ -16,7 +16,7 @@ disable_defaults = ["keys"]
 
 [background]
 type = "shader"
-animate_fps = 30
+animate_fps = 0
 "#;
 
 /// Keep both files alive only while the nested compositor is running.

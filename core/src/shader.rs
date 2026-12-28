@@ -1,4 +1,4 @@
-use crate::{Blend, CellMetric, Field, Scene, Window, color};
+use crate::{Blend, CellMetric, Field, HolePart, PlanetPart, Scene, Window, color};
 use anyhow::{Result, ensure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -21,6 +21,8 @@ pub struct Program {
     pub view_zoom: bool,
     pub parallax: bool,
     pub panorama: bool,
+    pub vertical_parallax: Option<bool>,
+    pub cyclic: bool,
 }
 
 impl Program {
@@ -50,7 +52,9 @@ impl Program {
         // The compositor clock never resets. After days of uptime velocity * t is
         // too large for a float and rain turns into blocks.
         // shortcut: the scene jumps once per 4096 s, use periodic offsets if it is noticeable.
-        let time = if self.animated {
+        let time = if self.animated && self.cyclic {
+            "u_time"
+        } else if self.animated {
             "mod(u_time, 4096.0)"
         } else {
             "0.0"
@@ -65,12 +69,16 @@ impl Program {
         };
         gl.push_str(&self.functions);
         if self.panorama {
-            // Use a common 900-unit frame for thumbnails and desktops. Ease out
-            // vertical travel so a long pan never leaves only sky or ground.
+            // Landscapes retain their horizon. Open skies can scroll indefinitely.
+            let projection = match self.vertical_parallax {
+                Some(true) => "camera * 0.2",
+                Some(false) => "vec2(camera.x * 0.2, 0.0)",
+                None => "vec2(camera.x * 0.125, 180.0 * camera.y / (1800.0 + abs(camera.y)))",
+            };
             gl.push_str(&format!("
 void main() {{
     vec2 camera = {center};
-    camera = vec2(camera.x * 0.125, 180.0 * camera.y / (1800.0 + abs(camera.y)));
+    camera = {projection};
     float lens = 0.62 + 0.76 * {zoom} / (1.0 + {zoom});
     vec2 local = (v_coords - 0.5) * size * (900.0 / (size.y * lens));
     float resolution = size.y * {zoom} * lens / 900.0;
@@ -83,6 +91,11 @@ void main() {{
         }
         gl
     }
+}
+
+fn direction(degrees: f32) -> String {
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    vec2([cos, sin])
 }
 
 fn vec2([x, y]: [f32; 2]) -> String {
@@ -172,7 +185,10 @@ impl<'a> Body<'a> {
         let field = &self.scene.fields[name];
         !self.done.contains(name)
             && (match field {
-                Field::Noise { .. } | Field::Clouds { .. } | Field::Cells { .. } => true,
+                Field::Noise { .. }
+                | Field::Clouds { .. }
+                | Field::Cells { .. }
+                | Field::Dots { lens: Some(_), .. } => true,
                 Field::Horizon { amplitude, .. } => *amplitude != 0.0,
                 _ => false,
             } || field.inputs().into_iter().any(|input| self.costly(input)))
@@ -338,6 +354,28 @@ impl Scene {
         {
             gl.push_str(include_str!("cells.glsl"));
         }
+        if order.iter().any(|name| {
+            matches!(
+                self.fields[*name],
+                Field::BlackHole { .. } | Field::Planet { .. } | Field::Lensing { .. }
+            ) || matches!(self.fields[*name], Field::Dots { twinkle, .. } if twinkle > 0.0)
+        }) {
+            gl.push_str(include_str!("space.glsl"));
+        }
+        let spacing = self.object_grid.as_ref().and_then(|grid| grid.spacing);
+        if spacing.is_some() && matches!(target, Target::Canvas) {
+            gl.push_str(
+                "
+vec2 dg_object(vec2 q, vec2 spacing, float margin, vec2 salt) {
+    vec2 cell = floor(q / spacing + 0.5);
+    // Keep the starting composition, vary subsequent encounters by seed.
+    vec2 offset = vec2(0.0);
+    if (cell != vec2(0.0)) offset = (spacing - 2.0*margin) * (dg_hash(cell, vec2(0.0), salt) - 0.5);
+    return q - cell * spacing - offset;
+}
+",
+            );
+        }
         let styled = interactive || self.style != Default::default();
         if styled {
             self.style.write_glsl(&mut gl, interactive)?;
@@ -353,6 +391,19 @@ impl Scene {
         gl.push_str(
             "    vec2 flow = pan * zoom / 1200.0;\n    flow *= inversesqrt(1.0 + dot(flow,flow));\n",
         );
+        if self.cyclic {
+            // Integrate the initial velocities over a closed orbit. For lensed
+            // particles, oscillate on separate 32 s and 51.2 s axes instead.
+            gl.push_str(
+                "
+    t = mod(t, 4096.0);
+    float phase = t * (6.28318530718 / 256.0);
+    vec2 orbit = vec2(sin(phase), 1.0-cos(phase)) * (256.0 / 6.28318530718);
+    vec2 frequencies = vec2(8.0, 5.0);
+    vec2 sway = sin(phase * frequencies) * (256.0 / 6.28318530718) / frequencies;
+",
+            );
+        }
         let mut animated = false;
         let mut pan = false;
         let mut zoom = false;
@@ -363,13 +414,69 @@ impl Scene {
             Target::Tile(size) => Some(size.map(|x| x as f32 / self.style.scale)),
             Target::Canvas => None,
         };
+        let displacement = |velocity| {
+            if self.cyclic {
+                format!(
+                    "mat2(orbit.x, orbit.y, -orbit.y, orbit.x) * {}",
+                    vec2(velocity)
+                )
+            } else {
+                format!("{} * t", vec2(velocity))
+            }
+        };
+        let grid = self.object_grid.as_ref().filter(|_| panorama);
+        if let Some(grid) = grid {
+            writeln!(
+                gl,
+                "    vec2 objects = p + cameraCenter * ({:?} - 1.0);",
+                grid.parallax
+            )?;
+            if grid.velocity != [0.0; 2] {
+                animated = true;
+                writeln!(gl, "    objects -= {};", displacement(grid.velocity))?;
+            }
+        }
+        let repeat = spacing.map(|step| {
+            (
+                vec2(step),
+                self.object_extent(),
+                salt(self.seed, "object_grid"),
+            )
+        });
+        // A shared local frame keeps the lens, silhouette and glowing edges aligned.
+        let delta = |center: [f32; 2]| {
+            let center = vec2(center);
+            if let Some(dims) = tile {
+                let span = vec2(dims);
+                format!("mod(p - {center} + 0.5*{span}, {span}) - 0.5*{span}")
+            } else if let Some((step, margin, salt)) = &repeat {
+                format!("dg_object(objects - {center}, {step}, {margin:?}, {salt})")
+            } else if grid.is_some() {
+                format!("objects - {center}")
+            } else if panorama {
+                format!("p - cameraCenter - {center}")
+            } else {
+                format!("p - {center}")
+            }
+        };
+        // Keep the entire footprint inside a tile's nearest-image boundary.
+        let fit = |radius: f32, extent: f32| {
+            tile.map_or(radius, |dims| {
+                radius.min(0.49 * dims[0].min(dims[1]) / extent)
+            })
+        };
         let mut nodes = BTreeMap::new();
         for &name in &order {
             let mut coords = |velocity: [f32; 2], drift: f32, depth: f32| {
                 let mut p = "p".to_owned();
                 if velocity != [0.0, 0.0] {
                     animated = true;
-                    p.push_str(&format!(" - {} * t", vec2(velocity)));
+                    if self.cyclic && matches!(self.fields[name], Field::Dots { lens: Some(_), .. })
+                    {
+                        p.push_str(&format!(" - sway * {}", vec2(velocity)));
+                    } else {
+                        p.push_str(&format!(" - {}", displacement(velocity)));
+                    }
                 }
                 if drift != 0.0 && canvas {
                     pan = true;
@@ -378,6 +485,12 @@ impl Scene {
                 if depth != 1.0 && canvas {
                     parallax = true;
                     p.push_str(&format!(" + cameraCenter * ({depth:?} - 1.0)"));
+                }
+                if let Some(lens) = self.fields[name].lens() {
+                    let Field::Lensing { center, .. } = self.fields[lens] else {
+                        unreachable!()
+                    };
+                    p.push_str(&format!(" - ({}) * {}", delta(center), id(lens)));
                 }
                 p
             };
@@ -395,18 +508,66 @@ impl Scene {
             };
             let expr = match &self.fields[name] {
                 Field::Radial { center, radius } => {
-                    let mut delta = format!("p - {}", vec2(*center));
-                    if panorama {
-                        delta = format!("p - cameraCenter - {}", vec2(*center));
+                    format!("max(0.0, 1.0 - length({}) / {radius:?})", delta(*center))
+                }
+                Field::Lensing {
+                    center,
+                    radius,
+                    strength,
+                } => {
+                    let r = fit(*radius, 5.0);
+                    format!("dg_lens(({}) / {r:?}) * {strength:?}", delta(*center))
+                }
+                Field::BlackHole {
+                    center,
+                    radius,
+                    component,
+                    tilt,
+                    speed,
+                } => {
+                    let r = fit(*radius, 5.0);
+                    let q = format!("({}) / {r:?}", delta(*center));
+                    match component {
+                        HolePart::Shadow => format!("dg_body({q}, {r:?} * zoom)"),
+                        HolePart::PhotonRing => {
+                            animated |= *speed != 0.0;
+                            format!("dg_photon({q}, {r:?} * zoom, t, {speed:?})")
+                        }
+                        HolePart::Disk => {
+                            animated |= *speed != 0.0;
+                            format!(
+                                "dg_disk(dg_rotate({q}, {}), {r:?} * zoom, t, {speed:?}, {salt})",
+                                direction(*tilt)
+                            )
+                        }
                     }
-                    if let Some(dims) = tile {
-                        let span = vec2(dims);
-                        delta = format!(
-                            "mod(p - {} + 0.5*{span}, {span}) - 0.5*{span}",
-                            vec2(*center)
-                        );
+                }
+                Field::Planet {
+                    center,
+                    radius,
+                    component,
+                    tilt,
+                    speed,
+                    light,
+                } => {
+                    let r = fit(*radius, 2.2);
+                    let q = format!("({}) / {r:?}", delta(*center));
+                    let axis = direction(*tilt);
+                    let sun = direction(*light);
+                    match component {
+                        PlanetPart::Mask => format!("dg_body({q}, {r:?} * zoom)"),
+                        PlanetPart::Atmosphere => format!("dg_air({q}, {sun})"),
+                        PlanetPart::Rings => {
+                            format!("dg_rings(dg_rotate({q}, {axis}), {r:?} * zoom)")
+                        }
+                        PlanetPart::Surface | PlanetPart::Rocky => {
+                            animated |= *speed != 0.0;
+                            let rocky = matches!(component, PlanetPart::Rocky);
+                            format!(
+                                "dg_planet({q}, {r:?} * zoom, {axis}, {sun}, t, {speed:?}, {salt}, {rocky})"
+                            )
+                        }
                     }
-                    format!("max(0.0, 1.0 - length({delta}) / {radius:?})")
                 }
                 Field::Horizon {
                     level,
@@ -466,6 +627,7 @@ impl Scene {
                     velocity,
                     drift,
                     parallax,
+                    ..
                 } => {
                     let (step, period) = lattice(*scale, target, self.style.scale);
                     let p = warped(coords(*velocity, *drift, *parallax), warp);
@@ -476,9 +638,11 @@ impl Scene {
                     radius,
                     density,
                     stretch,
+                    twinkle,
                     velocity,
                     drift,
                     parallax,
+                    ..
                 } => {
                     let (step, period) = lattice(*scale, target, self.style.scale);
                     let length = velocity[0].hypot(velocity[1]);
@@ -487,12 +651,21 @@ impl Scene {
                     } else {
                         [0.0, 1.0]
                     };
-                    format!(
-                        "dg_dots(({}) / {step}, {period}, {salt}, {:?}, {density:?}, {scale:?} * zoom, {}, {stretch:?})",
-                        coords(*velocity, *drift, *parallax),
+                    let q = format!("({}) / {step}", coords(*velocity, *drift, *parallax));
+                    let dots = format!(
+                        "dg_dots({q}, {period}, {salt}, {:?}, {density:?}, {scale:?} * zoom, {}, {stretch:?})",
                         radius / scale,
                         vec2(axis)
-                    )
+                    );
+                    if *twinkle > 0.0 {
+                        animated = true;
+                        format!(
+                            "dg_twinkle({q}, {period}, {salt}, t, {twinkle:?}, {:?}, {scale:?} * zoom, {dots})",
+                            radius / scale
+                        )
+                    } else {
+                        dots
+                    }
                 }
                 Field::Motion { speed, zoom_speed } if matches!(target, Target::Canvas) => {
                     pan = true;
@@ -601,6 +774,8 @@ impl Scene {
             view_zoom: canvas,
             parallax,
             panorama,
+            vertical_parallax: self.vertical_parallax,
+            cyclic: self.cyclic,
         })
     }
 }

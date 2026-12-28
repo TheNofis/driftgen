@@ -21,6 +21,12 @@ pub struct Scene {
     /// Keep a horizon in view while the camera crosses an unbounded landscape.
     #[serde(default)]
     pub panorama: bool,
+    /// None preserves the bounded vertical travel of landscape panoramas.
+    pub vertical_parallax: Option<bool>,
+    pub object_grid: Option<ObjectGrid>,
+    /// Close velocity tracks over the compositor's 4096-second time cycle.
+    #[serde(default)]
+    pub cyclic: bool,
     #[serde(default)]
     pub style: Style,
     #[serde(default)]
@@ -32,9 +38,45 @@ pub struct Scene {
     pub halo: Option<Halo>,
 }
 
+/// Move radial fields together. Only repeat them when spacing is specified.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectGrid {
+    pub spacing: Option<[f32; 2]>,
+    pub parallax: f32,
+    #[serde(default)]
+    pub velocity: [f32; 2],
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Field {
+    Lensing {
+        center: [f32; 2],
+        radius: f32,
+        strength: f32,
+    },
+    BlackHole {
+        center: [f32; 2],
+        radius: f32,
+        component: HolePart,
+        #[serde(default)]
+        tilt: f32,
+        #[serde(default = "one")]
+        speed: f32,
+    },
+    Planet {
+        center: [f32; 2],
+        radius: f32,
+        component: PlanetPart,
+        #[serde(default)]
+        tilt: f32,
+        #[serde(default)]
+        speed: f32,
+        /// Direction to the light in screen space, degrees clockwise from right.
+        #[serde(default)]
+        light: f32,
+    },
     /// Sun, moon or halo, falling from 1 at the centre to 0 at the radius.
     Radial {
         center: [f32; 2],
@@ -71,6 +113,7 @@ pub enum Field {
     },
     /// Fractal noise in world pixels. Optional displacement sources are centered on 0.5.
     Noise {
+        lens: Option<String>,
         scale: f32,
         octaves: u8,
         #[serde(default)]
@@ -83,6 +126,9 @@ pub enum Field {
     },
     /// A sparse set of variable-size, soft points, one candidate per lattice cell.
     Dots {
+        lens: Option<String>,
+        #[serde(default)]
+        twinkle: f32,
         scale: f32,
         radius: f32,
         density: f32,
@@ -118,6 +164,24 @@ pub enum Field {
         b: String,
         weight: f32,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HolePart {
+    Shadow,
+    Disk,
+    PhotonRing,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanetPart {
+    Mask,
+    Surface,
+    Rocky,
+    Atmosphere,
+    Rings,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -201,18 +265,39 @@ fn unit(n: f32) -> bool {
 }
 
 impl Field {
-    fn inputs(&self) -> Vec<&str> {
+    fn lens(&self) -> Option<&str> {
         match self {
+            Self::Noise { lens, .. } | Self::Dots { lens, .. } => lens.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn inputs(&self) -> Vec<&str> {
+        let mut inputs: Vec<&str> = match self {
             Self::Noise { warp: Some(w), .. } | Self::Cells { warp: Some(w), .. } => {
                 vec![&w.x, &w.y]
             }
             Self::Mix { a, b, .. } => vec![a, b],
             Self::Contours { source, .. } | Self::Ramp { source, .. } => vec![source],
             _ => vec![],
-        }
+        };
+        inputs.extend(self.lens());
+        inputs
     }
 
     fn validate(&self) -> Result<()> {
+        if let Self::BlackHole { tilt, speed, .. } | Self::Planet { tilt, speed, .. } = self {
+            ensure!(
+                tilt.is_finite() && speed.abs() <= 4.0,
+                "invalid tilt or speed"
+            );
+        }
+        if let Self::Planet { light, .. } = self {
+            ensure!(light.is_finite(), "invalid light angle");
+        }
+        if let Self::Lensing { strength, .. } = self {
+            ensure!(unit(*strength), "lens strength must be in 0..1");
+        }
         if let Self::Noise {
             scale, parallax, ..
         }
@@ -249,7 +334,10 @@ impl Field {
             ensure!(w.amount.abs() <= 100_000.0, "invalid warp amount");
         }
         match self {
-            Self::Radial { radius, center } => ensure!(
+            Self::Radial { radius, center }
+            | Self::Lensing { radius, center, .. }
+            | Self::Planet { radius, center, .. }
+            | Self::BlackHole { radius, center, .. } => ensure!(
                 (1.0..=100000.0).contains(radius) && center.iter().all(|x| x.abs() <= 100000.0),
                 "invalid radial field"
             ),
@@ -278,12 +366,14 @@ impl Field {
             }
             Self::Dots {
                 density,
+                twinkle,
                 radius,
                 stretch,
                 scale,
                 ..
             } => ensure!(
                 unit(*density)
+                    && unit(*twinkle)
                     && *radius > 0.0
                     && *radius <= scale * 0.24
                     && (1.0..=64.0).contains(stretch),
@@ -310,6 +400,19 @@ impl Scene {
         Ok(scene)
     }
 
+    // Bound the offset of every component together, including the outer lens.
+    fn object_extent(&self) -> f32 {
+        self.fields
+            .values()
+            .map(|field| match field {
+                Field::Radial { radius, .. } => *radius,
+                Field::Lensing { radius, .. } | Field::BlackHole { radius, .. } => 5.0 * radius,
+                Field::Planet { radius, .. } => 2.2 * radius,
+                _ => 0.0,
+            })
+            .fold(0.0, f32::max)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             self.version == 1,
@@ -319,10 +422,36 @@ impl Scene {
         color(&self.background)?;
         self.style.validate()?;
         ensure!(
+            self.panorama || (self.vertical_parallax.is_none() && self.object_grid.is_none()),
+            "vertical_parallax and object_grid require panorama"
+        );
+        if let Some(grid) = &self.object_grid {
+            ensure!(
+                (0.0..=2.0).contains(&grid.parallax)
+                    && grid.velocity.iter().all(|v| v.abs() <= 1000.0),
+                "invalid object grid"
+            );
+            if let Some(spacing) = grid.spacing {
+                let margin = self.object_extent();
+                ensure!(
+                    spacing
+                        .iter()
+                        .all(|v| (1.0..=100_000.0).contains(v) && margin <= 0.5 * v),
+                    "invalid spacing or object exceeds grid cell"
+                );
+            }
+        }
+        ensure!(
             self.fields.len() <= 128 && self.layers.len() <= 128 && self.zones.len() <= 64,
             "scene exceeds the field, layer or zone limit"
         );
         for (name, field) in &self.fields {
+            if let Some(lens) = field.lens() {
+                ensure!(
+                    matches!(self.fields.get(lens), Some(Field::Lensing { .. })),
+                    "field {name:?} needs a lensing field, got {lens:?}"
+                );
+            }
             field
                 .validate()
                 .with_context(|| format!("field {name:?}"))?;

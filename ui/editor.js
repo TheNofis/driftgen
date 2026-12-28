@@ -92,7 +92,8 @@ const controls = [
   ["contrast", "Контраст", 50, 150, 1],
   ["speed", "Скорость", 10, 200, 5],
 ];
-const defaults = () => ({
+const defaults = (item) => ({
+  verticalParallax: item.vertical_parallax,
   scale: 100,
   brightness: 100,
   saturation: 100,
@@ -115,6 +116,7 @@ function edit(s = scene) {
   return {
     id: s.id,
     seed: s.seed,
+    vertical_parallax: a.verticalParallax ?? undefined,
     style: {
       scale: a.scale / 100,
       saturation: a.saturation / 100,
@@ -129,7 +131,7 @@ function view() {
   const scale = Math.min(devicePixelRatio, 2, 4096 / canvas.clientWidth, 4096 / canvas.clientHeight);
   return {
     size: [Math.round(canvas.clientWidth * scale), Math.round(canvas.clientHeight * scale)],
-    center,
+    center: scene.settings.verticalParallax === false ? [center[0], 0] : center,
     zoom: zoom * scale,
     time: (elapsed * 100) / scene.settings.speed,
   };
@@ -137,9 +139,17 @@ function view() {
 
 let framePending = false,
   previousTime = 0,
+  nextFrame = 0,
+  savedFps = 0,
+  fps = 0,
   fallbackTimer,
   revision = 0;
 function redraw() {
+  // Camera movement and edits redraw immediately, just like in driftwm.
+  nextFrame = 0;
+  scheduleFrame();
+}
+function scheduleFrame() {
   if (!scene || framePending) return;
   framePending = true;
   requestAnimationFrame(frame);
@@ -150,12 +160,23 @@ function frame(now) {
   previousTime = now;
   const running = gpu && scene.animated && scene.settings.animate && !paused;
   if (running) elapsed += (dt * scene.settings.speed) / 100;
+  if (running && now + 0.5 < nextFrame) {
+    scheduleFrame();
+    return;
+  }
   const state = edit(),
     camera = view();
   if (gpu) {
     gpu.draw(camera, state.style, velocity);
     velocity = velocity.map((v) => (Math.abs(v) < 0.001 ? 0 : v * Math.exp(-dt * 17)));
-    if (running || velocity.some((v) => v !== 0)) redraw();
+    if (velocity.some((v) => v !== 0)) redraw();
+    else if (running) {
+      // Keep fractional intervals across refreshes without replaying missed frames.
+      const interval = fps ? 1000 / fps : 0;
+      if (!nextFrame || now - nextFrame >= interval) nextFrame = now;
+      nextFrame += interval;
+      scheduleFrame();
+    }
   } else {
     clearTimeout(fallbackTimer);
     const id = ++revision;
@@ -192,8 +213,17 @@ function playback() {
   $("animation").hidden = !scene.animated;
   $("animate").checked = scene.settings.animate;
   $("speed").disabled = !scene.settings.animate;
+  $("fps").disabled = !scene.settings.animate;
   redraw();
 }
+$("verticalParallax").onchange = () => {
+  scene.settings.verticalParallax = $("verticalParallax").checked;
+  redraw();
+};
+$("fps").onchange = () => {
+  fps = Number($("fps").value);
+  redraw();
+};
 function loadShader() {
   if (gpu) {
     try {
@@ -349,6 +379,8 @@ function select(s) {
   if (gallery.open) gallery.close();
   else centerSelection();
   controls.forEach(([id]) => updateSlider(id));
+  $("verticalControl").hidden = scene.vertical_parallax == null;
+  $("verticalParallax").checked = scene.settings.verticalParallax === true;
   $("seed").value = scene.seed;
   setSeed(true);
   choosePalette(scene.settings.palette);
@@ -357,7 +389,7 @@ function select(s) {
 $("reset").onclick = () => {
   scene.seed = scene.base;
   scene.shader = scene.initial;
-  scene.settings = defaults();
+  scene.settings = defaults(scene);
   paused = false;
   select(scene);
   notify("Настройки сцены сброшены");
@@ -390,10 +422,18 @@ async function init() {
   document.querySelector("aside").inert = true;
   $("navigation").inert = true;
   catalog = await (await request("catalog")).json();
+  const settings = await (await request("settings")).json();
+  savedFps = fps = settings.animate_fps;
+  const limits = new Set([15, 24, 30, 45, 50, 55, 60, 75, 90, 100, 120, 144, 165, 180, 200, 240]);
+  if (fps) limits.add(fps);
+  for (const limit of [...limits].sort((a, b) => a - b)) {
+    $("fps").add(new Option(limit + " FPS", limit));
+  }
+  $("fps").value = fps;
   for (const item of catalog) {
     item.base = item.seed;
     item.initial = item.shader;
-    item.settings = defaults();
+    item.settings = defaults(item);
     const btn = document.createElement("button");
     btn.className = "scene";
     btn.append(icon("check"), title(item));
@@ -476,7 +516,7 @@ document.addEventListener("keydown", (e) => {
     e.ctrlKey ||
     e.metaKey ||
     e.altKey ||
-    e.target.matches("input") ||
+    e.target.matches("input, select") ||
     document.querySelector("dialog[open]")
   )
     return;
@@ -558,7 +598,10 @@ async function busy(button, action) {
 $("confirm").onclick = () => {
   $("applyDialog").close();
   busy($("apply"), async () => {
-    const response = await request("apply", edit());
+    const data = edit();
+    if (scene.animated && scene.settings.animate && fps !== savedFps) data.animate_fps = fps;
+    const response = await request("apply", data);
+    if (data.animate_fps !== undefined) savedFps = data.animate_fps;
     notify(await response.text());
   });
 };

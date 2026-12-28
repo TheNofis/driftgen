@@ -12,7 +12,7 @@
 ![Rust 2024](https://img.shields.io/badge/Rust-2024-f74c00?logo=rust&logoColor=white)
 ![Linux](https://img.shields.io/badge/Linux-Wayland-1793d1?logo=linux&logoColor=white)
 ![GLSL ES](https://img.shields.io/badge/GLSL-ES-5586a4?logo=opengl&logoColor=white)
-![15 сцен](https://img.shields.io/badge/сцен-15-86edd0)
+![16 сцен](https://img.shields.io/badge/сцен-16-86edd0)
 
 [Быстрый старт](#быстрый-старт) · [Сцены](#сцены) · [Примеры](#примеры) · [Своя сцена](#своя-сцена) · [Руководство](docs/guide.md)
 
@@ -67,6 +67,10 @@ cargo build --release --locked
 ```
 
 ## Сцены
+
+[![Singularity — чёрная дыра с аккреционным диском и серебристые туманности](docs/scenes/singularity.jpg)](scenes/singularity.toml)
+
+**[Singularity](scenes/singularity.toml)** · Одна чёрная дыра с вращающимся диском медленно смещается на фоне холодных туманностей. В редакторе можно отключить вертикальный параллакс. Посмотреть в отдельном окне можно командой `./target/release/driftgen demo scenes/singularity.toml`.
 
 <table>
 <tr>
@@ -210,4 +214,4 @@ CI собирает и тестирует каждый push в `main`. Чтоб�
 | [`core/`](core) | Граф полей, генератор GLSL, планировщик окон |
 | [`src/`](src) | CLI, рендер через EGL, связь с driftwm, сервер редактора |
 | [`ui/`](ui) | Интерфейс редактора |
-| [`scenes/`](scenes) | 15 готовых сцен |
+| [`scenes/`](scenes) | 16 готовых сцен |

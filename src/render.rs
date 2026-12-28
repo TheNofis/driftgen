@@ -287,11 +287,174 @@ mod tests {
         Ok(())
     }
 
+    fn check_singularity() -> Result<()> {
+        let mut scene = Scene::parse(include_str!("../scenes/singularity.toml"))?;
+        let mut program = scene.compile(Target::Canvas, &[])?;
+        let shader = program.driftwm();
+        let view = View {
+            size: [400, 225],
+            origin: [-200.0, -112.5],
+            zoom: 1.0,
+            time: 0.0,
+            pan: [0.0; 2],
+            zoom_speed: 0.0,
+        };
+        let base = pixels(&shader, view)?;
+        // Verify motion within each layer with the camera, lens and object
+        // centre held still. Removing the dust mask excludes moving nebulae.
+        for field in ["photon", "disk", "stars", "grains"] {
+            // At thumbnail resolution the shader culls subpixel dust.
+            let view = if field == "grains" {
+                View {
+                    size: [960, 540],
+                    origin: [-480.0, -270.0],
+                    ..view
+                }
+            } else {
+                view
+            };
+            let mut isolated = scene.clone();
+            isolated.object_grid.as_mut().unwrap().velocity = [0.0; 2];
+            isolated.layers.retain(|layer| layer.field == field);
+            isolated.layers[0].mask = None;
+            let source = isolated.compile(Target::Canvas, &[])?.driftwm();
+            let start = pixels(&source, view)?;
+            let later = pixels(&source, View { time: 6.0, ..view })?;
+            assert!(start != later, "static {field}");
+            let repeat = pixels(
+                &source,
+                View {
+                    time: 256.0,
+                    ..view
+                },
+            )?;
+            let error: u64 = start
+                .iter()
+                .zip(repeat)
+                .map(|(a, b)| u64::from(a.abs_diff(b)))
+                .sum();
+            assert!(
+                error < start.len() as u64 / 100,
+                "cycle mismatch in {field}"
+            );
+        }
+        // Isolate the shadow so stars and gas cannot affect diameter or position.
+        let mut silhouette = scene.clone();
+        silhouette.background = "#000000".into();
+        silhouette
+            .layers
+            .retain(|layer| layer.mask.as_deref() == Some("shadow"));
+        silhouette.layers[0].stops = vec![(0.0, "#ffffff".into())];
+        let mask = silhouette.compile(Target::Canvas, &[])?.driftwm();
+        let bounds = |view| -> Result<Option<[usize; 4]>> {
+            let frame = pixels(&mask, view)?;
+            let lit = frame
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .filter(|(_, rgba)| rgba[0] >= 128);
+            let mut range = None;
+            for (i, _) in lit {
+                let (x, y) = (i % 400, i / 400);
+                let [left, top, right, bottom] = range.get_or_insert([x, y, x, y]);
+                *left = (*left).min(x);
+                *top = (*top).min(y);
+                *right = (*right).max(x);
+                *bottom = (*bottom).max(y);
+            }
+            Ok(range)
+        };
+        // At 1/4 scale, the 336.6-unit diameter covers 84 pixels. A 1000-unit
+        // pan moves the silhouette by 10 pixels, including with Y locked.
+        let horizontal = View {
+            origin: [800.0, -112.5],
+            ..view
+        };
+        let vertical = View {
+            origin: [-200.0, 887.5],
+            ..view
+        };
+        assert_eq!(bounds(view)?, Some([199, 60, 282, 144]));
+        assert_eq!(bounds(horizontal)?, Some([189, 60, 272, 144]));
+        assert_eq!(bounds(vertical)?, Some([199, 50, 282, 134]));
+        for origin in [[64800.0, -112.5], [-200.0, 29887.5], [-130200.0, -60112.5]] {
+            assert_eq!(bounds(View { origin, ..view })?, None);
+        }
+        scene.vertical_parallax = Some(false);
+        let locked = scene.compile(Target::Canvas, &[])?.driftwm();
+        assert!(base == pixels(&locked, vertical)?);
+        assert!(pixels(&shader, horizontal)? == pixels(&locked, horizontal)?);
+        scene.vertical_parallax = Some(true);
+        assert!(base != pixels(&shader, View { time: 12.0, ..view })?);
+        assert!(
+            base == pixels(
+                &shader,
+                View {
+                    time: 4096.0,
+                    ..view
+                }
+            )?
+        );
+        let before = pixels(
+            &shader,
+            View {
+                time: 4095.999,
+                ..view
+            },
+        )?;
+        let delta: u64 = base
+            .iter()
+            .zip(before)
+            .map(|(a, b)| u64::from(a.abs_diff(b)))
+            .sum();
+        assert!(
+            delta < base.len() as u64 / 4,
+            "visible jump at the loop boundary"
+        );
+        let distant = View {
+            origin: [81000.0, -58000.0],
+            ..view
+        };
+        let moved = pixels(&shader, distant)?;
+        assert!(base != moved);
+        assert!(
+            moved
+                != pixels(
+                    &shader,
+                    View {
+                        origin: [81000.0, -59000.0],
+                        ..view
+                    }
+                )?
+        );
+        program.freeze();
+        let still = program.driftwm();
+        assert!(!still.contains("uniform float u_time"));
+        assert!(
+            pixels(&still, view)?
+                == pixels(
+                    &still,
+                    View {
+                        time: 23.0,
+                        ..distant
+                    }
+                )?
+        );
+        scene.style.speed = 0.0;
+        let paused = scene.compile(Target::Canvas, &[])?.driftwm();
+        assert!(!paused.contains("uniform float u_time"));
+        assert!(pixels(&paused, view)? == pixels(&paused, View { time: 80.0, ..view })?);
+        check(&scene.compile(Target::Tile([512, 512]), &[])?.driftwm())?;
+        Ok(())
+    }
+
     #[test]
     fn render_camera_motion_animation_and_tile_periods() -> Result<()> {
         // EGL display ownership is process-wide. Run these checks sequentially.
         check_tidal()?;
         check_panorama()?;
+        check_singularity()?;
         let view = View {
             size: [192, 128],
             origin: [-64.0, -32.0],

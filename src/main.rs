@@ -86,7 +86,7 @@ fn main() -> Result<()> {
     }
     if command == "restore" {
         finish(args)?;
-        return background::set(None);
+        return background::set(None, None);
     }
     ensure!(
         matches!(
@@ -144,7 +144,7 @@ fn main() -> Result<()> {
             "--watch требует секцию [halo]"
         );
         let shader = compile(&scene, &ipc::snapshot("live")?, still)?;
-        background::set(Some(&shader))?;
+        background::set(Some(&shader), None)?;
         if follow {
             return background::follow(shader, |windows| compile(&scene, windows, still));
         }
